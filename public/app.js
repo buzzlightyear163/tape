@@ -38,7 +38,7 @@ function seg(m,A,B){if(!m.step)return;const p=B[0]-A[0]<=3?A[1]:B[1],q=B[1],lo=M
 const erf=x=>{const t=1/(1+.3275911*Math.abs(x)),y=1-(((((1.061405429*t-1.453152027)*t)+1.421413741)*t-.284496736)*t+.254829592)*t*Math.exp(-x*x);return x<0?-y:y},cdf=z=>.5*(1+erf(z/1.4142135623731));
 const Z=[...Array(17)].map((_,i)=>[(i-8)*.4,Math.exp(-(((i-8)*.4)**2)/2)]),ZS=Z.reduce((a,z)=>a+z[1],0);
 const touch=(lo,hi,s,t1)=>{const a=s*Math.sqrt(Math.max(t1,.01)),b=s*Math.sqrt(5);let P=0;for(const[z,f]of Z){const p=z*a;P+=f*(p<lo?2*cdf(-(lo-p)/b):p>hi?2*cdf(-(p-hi)/b):1)}return P/ZS};
-const mult=(p,lo,hi,s,t)=>Math.max(1.2,Math.min(150,.94/(.8*touch(lo-p,hi-p,s,t)+.2*touch(lo-p,hi-p,s*2.5,t)+1e-9)));
+const mult=(p,lo,hi,s,t)=>Math.max(1.2,Math.min(150,.94/(.8*touch(lo-p,hi-p,s*.4,t)+.2*touch(lo-p,hi-p,s*2,t)+1e-9)));
 const fmt=m=>m>=10?Math.round(m)+'x':m.toFixed(1)+'x';
 function getM(c,r){const k=c+','+r,e=M.c.get(k);if(e&&now-e[1]<.5)return e[0];const m=mult(M.h[M.h.length-1][1],r*M.step,(r+1)*M.step,M.sig,c*SEC-now);M.c.set(k,[m,now+Math.random()*.2]);return m}
 
@@ -96,7 +96,7 @@ cv.onclick=async e=>{if(openS)return close();if(!M||M.cy==null)return;if(!live()
 let ht;function hint(s){$('hint').textContent=s;$('hint').style.opacity=1;clearTimeout(ht);ht=setTimeout(()=>$('hint').style.opacity=0,3000)}
 
 /* frame around the game */
-const price=()=>{for(const m of mk){const e=$('p'+m.id);if(e&&m.h.length){const p=m.cur||m.h[m.h.length-1][1],d=Math.min(10,Math.max(2,2-Math.floor(Math.log10(Math.max(m.step||p/1e3,1e-12)))-1));e.textContent='$'+(p<1e-4?p.toPrecision(5).replace(/e-(\d+)/,'e-$1'):p.toFixed(d))}}};
+const price=()=>{for(const m of mk){const e=$('p'+m.id);if(e&&m.h.length){const p=m.cur||m.h[m.h.length-1][1],d=Math.min(10,Math.max(2,1-Math.floor(Math.log10(Math.max(m.step||p/1e3,1e-12)))));e.textContent='$'+(p<1e-4?p.toPrecision(5).replace(/e-(\d+)/,'e-$1'):p.toFixed(d))}}};
 function top(){const L=tok?(me?me.left:'–'):prac.left;$('tl').textContent=L;$('tw').textContent=tok?'taps':'practice';$('tw').style.fontSize=tok?'':'12px';$('pt').textContent=num(tok?me?.pts||0:prac.pts);$('yl').textContent=me&&me.pts?'You, #'+me.rank:'You';$('wb').textContent=me?short(me.w):'Connect';$('pot').textContent=sol(slow.pot||0);
  $('l2').replaceChildren(...(slow.board.length?slow.board.slice(0,2).map((b,i)=>el('li',{},el('b',{textContent:i+1}),el('span',{textContent:short(b.w)}),el('b',{textContent:num(b.p)}))):[el('li',{},el('span',{textContent:'Top 10 get paid'})),el('li',{},el('span',{textContent:'at 00:00 UTC'}))]));const h=$('hn');if(h)h.textContent=slow.here||1}
 function bars(){$('sh').innerHTML=Object.keys(shapes).map(n=>{const[w,d]=icon[n],x=17-w/2,z=x+w,a=n=='Slant'?d*flip:d;return`<button role="radio" aria-label="${n}, ${shapes[n].length} taps" aria-checked="${n==shape}" data-n="${n}"><svg viewBox="0 0 34 28"><path transform="rotate(${a} 17 14)" d="M${x} 9H${z}l-2 2 2 2-2 2 2 2-2 2H${x}l2-2-2-2 2-2-2-2z"/></svg>${n}</button>`}).join('');
