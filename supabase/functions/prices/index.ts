@@ -1,0 +1,59 @@
+// Runs every 30 s from pg_cron. Records one price per second per market until the next run takes over.
+const URL_ = Deno.env.get("SUPABASE_URL")!, KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, JUP = Deno.env.get("JUPITER_API_KEY");
+const RPC = Deno.env.get("RPC_URL") || "https://api.mainnet-beta.solana.com";
+const SOL = "So11111111111111111111111111111111111111112";
+const H = { apikey: KEY, authorization: `Bearer ${KEY}`, "content-type": "application/json" };
+const jh: Record<string, string> = JUP ? { "x-api-key": JUP } : {};
+const rpc = async (f: string, b: unknown) => { const r = await fetch(`${URL_}/rest/v1/rpc/${f}`, { method: "POST", headers: H, body: JSON.stringify(b), signal: AbortSignal.timeout(4000) }); const t = await r.text(); if (!r.ok) throw new Error(f + t); return t ? JSON.parse(t) : null; };
+const db = async (q: string, o: RequestInit = {}) => { const r = await fetch(`${URL_}/rest/v1/${q}`, { ...o, headers: { ...H, ...(o.headers as object || {}) } }); const t = await r.text(); if (!r.ok) throw new Error(q + t); return t ? JSON.parse(t) : null; };
+const get = async (u: string, h = {}) => { const r = await fetch(u, { headers: h, signal: AbortSignal.timeout(1800) }); if (!r.ok) { await r.body?.cancel(); throw new Error(u.slice(0, 50) + r.status); } return r.json(); };
+
+const BAD = /usd|eur|btc|eth|sol$|^sol|jup|jlp|^tapp$|nig|fag|hitler|nazi|rape|jew|kike|porn|cunt|epstein/i;
+async function pick(cur: any[]) {
+  const today = new Date().toISOString().slice(0, 10), hot = cur.filter((m) => m.id > 1);
+  if (hot.length === 2 && hot.every((m) => m.picked === today)) return cur;
+  const ca = (await db("config?k=eq.ca&select=v"))[0]?.v;
+  const a = await get("https://api.jup.ag/tokens/v2/toptrending/24h?limit=100", jh);
+  const ok = a.filter((t: any) => t.launchpad && t.id !== ca && t.liquidity >= 250000 && t.mcap >= 2e6 && t.organicScore >= 40 && /^[\x21-\x7e]{2,10}$/.test(t.symbol) && !BAD.test(t.symbol) && !BAD.test(t.name) && !/stock/i.test((t.tags || []).join()) &&
+    ((t.stats24h?.buyVolume || 0) + (t.stats24h?.sellVolume || 0)) > 5e5 && Math.abs(t.stats24h?.priceChange || 0) > 2 && (t.stats1h?.numTraders || 0) > 30);
+  const top = ok.slice(0, 2);
+  if (top.length < 2) { console.log("trending: only", top.length, "of", a.length); if (hot.length === 2) return cur; }
+  for (let i = 0; i < top.length; i++) {
+    const t = top[i], id = i + 2, old = hot.find((m) => m.id === id);
+    if (old?.mint !== t.id) await db(`prices?market=eq.${id}`, { method: "DELETE" });
+    await db("markets", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ id, mint: t.id, sym: t.symbol.replace(/^\$/, "").toUpperCase(), name: t.name.slice(0, 24), icon: t.icon, liq: t.liquidity, picked: today, ...(old?.mint !== t.id ? { step: 0, sig: 0 } : {}) }) });
+  }
+  return db("markets?select=*&order=id");
+}
+async function pot() {
+  const w = (await db("config?k=eq.payout_wallet&select=v"))[0]?.v; if (!w) return;
+  const r = await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getBalance", params: [w] }), signal: AbortSignal.timeout(4000) }).then((r) => r.json());
+  if (typeof r?.result?.value === "number") await db("pot?id=eq.1", { method: "PATCH", body: JSON.stringify({ lamports: Math.max(0, r.result.value - 10_000_000), at: new Date().toISOString() }) });
+}
+async function run() {
+  const me = crypto.randomUUID(); let ms = await db("markets?select=*&order=id");
+  if (!ms.find((m: any) => m.id === 1)) { await db("markets", { method: "POST", body: JSON.stringify({ id: 1, mint: SOL, sym: "SOL", name: "Solana" }) }); ms = await db("markets?select=*&order=id"); }
+  try { ms = await pick(ms); } catch (e) { console.log("pick", String(e)); }
+  pot().catch((e) => console.log("pot", String(e)));
+  const ids = ms.map((m: any) => m.mint).join(), last: Record<string, [number, number]> = {}; // market -> price, fetched at
+  let claim = true, busy = false; const t0 = Date.now();
+  const jup = async () => { if (busy) return; busy = true; try { const j = await get(`https://api.jup.ag/price/v3?ids=${ids}`, jh); for (const m of ms) { const p = j[m.mint]?.usdPrice; if (p) { if (m.id > 1 || !last[1] || Date.now() - last[1][1] > 3000) last[m.id] = [p, Date.now()]; } } } catch (e) { console.log(String(e)); } finally { busy = false; } };
+  const cb = async () => { try { const j = await get("https://api.exchange.coinbase.com/products/SOL-USD/ticker"); const p = (+j.bid + +j.ask) / 2; if (p > 0) last[1] = [p, Date.now()]; } catch (e) { console.log(String(e)); } };
+  await Promise.all([jup(), cb()]); let n = 0;
+  while (Date.now() - t0 < 62000) {
+    const now = Date.now(), sec = Math.ceil(now / 1000); // aim to write just after the whole second
+    await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - 260 - now)));
+    if (JUP || n % 2 === 0) jup();
+    await cb(); n++;
+    await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - Date.now())));
+    const ps: Record<string, number> = {}; for (const k in last) if (Date.now() - last[k][1] < 5000) ps[k] = last[k][0];
+    try { if (!(await rpc("ingest", { w: me, s: sec, ps, claim }))) break; claim = false; } catch (e) { console.log(String(e)); }
+    if (n === 12) rpc("regrid", {}).catch((e) => console.log(String(e)));
+  }
+}
+Deno.serve(async (req) => {
+  if (!(await rpc("cron_ok", { s: req.headers.get("x-cron") || "" }))) return new Response("no", { status: 401 });
+  // @ts-ignore supabase runtime
+  EdgeRuntime.waitUntil(run().catch((e) => console.log("run", String(e))));
+  return new Response("ok");
+});
