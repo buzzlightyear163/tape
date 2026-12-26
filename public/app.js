@@ -25,6 +25,7 @@ function onTick(d){offs.push(d.t-Date.now()/1000);if(offs.length>20)offs.shift()
  let ch=false;for(const n of d.m||[]){let m=mk.find(q=>q.id==n.id);if(!m||m.mint!=n.mint){const f={id:n.id,mint:n.mint,h:[],x:new Map,c:new Map,cy:null};if(m)mk[mk.indexOf(m)]=f;else mk.push(f);if(M===m)M=f;m=f;ch=true}
   if(m.sym!=n.sym){m.sym=n.sym;m.name=n.name;ch=true}m.sig=n.sig;const re=m.step!=n.step;if(re){if(m.cy!=null&&m.step)m.cy*=m.step/n.step;m.step=n.step;m.x.clear();m.c.clear()}
   let add=[];for(const q of n.h){const i=m.h.findIndex(z=>z[0]>=q[0]);if(i<0){m.h.push(q);add.push(q[0])}else if(m.h[i][0]!=q[0]){m.h.splice(i,0,q);add.push(q[0])}}
+  if(add.length)m.c.clear();
   if(m.h.length>150)m.h.splice(0,m.h.length-150);
   for(let i=1;i<m.h.length;i++)if(re||add.includes(m.h[i][0]))seg(m,m.h[i-1],m.h[i])}
  mk.sort((a,b)=>a.id-b.id);if(!M)M=mk[0];if(ch)bars()}
@@ -40,7 +41,7 @@ const Z=[...Array(17)].map((_,i)=>[(i-8)*.4,Math.exp(-(((i-8)*.4)**2)/2)]),ZS=Z.
 const touch=(lo,hi,s,t1)=>{const a=s*Math.sqrt(Math.max(t1,.01)),b=s*Math.sqrt(5);let P=0;for(const[z,f]of Z){const p=z*a;P+=f*(p<lo?2*cdf(-(lo-p)/b):p>hi?2*cdf(-(p-hi)/b):1)}return P/ZS};
 const mult=(p,lo,hi,s,t)=>Math.max(1.2,Math.min(150,.94/(.8*touch(lo-p,hi-p,s*.4,t)+.2*touch(lo-p,hi-p,s*2,t)+1e-9)));
 const fmt=m=>m>=10?Math.round(m)+'x':m.toFixed(1)+'x';
-function getM(c,r){const k=c+','+r,e=M.c.get(k);if(e&&now-e[1]<.5)return e[0];const m=mult(M.h[M.h.length-1][1],r*M.step,(r+1)*M.step,M.sig,c*SEC-now);M.c.set(k,[m,now+Math.random()*.2]);return m}
+function getM(c,r){const k=c+','+r,e=M.c.get(k);if(e)return e[0];const m=mult(M.h[M.h.length-1][1],r*M.step,(r+1)*M.step,M.sig,c*SEC-now);M.c.set(k,[m,now]);return m}
 
 /* drawing */
 function size(){const d=Math.min(2,devicePixelRatio||1);W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);const s=W<600;rh=s?40:50;nx=s?W*.25:W*.34;cw=s?60:Math.max(84,(W-nx)/12);my=W<900?(178+H-112)/2:H*.52}
