@@ -53,15 +53,15 @@ async function run() {
     const v = r.map((x, i) => x && (i === 0 || offs[i] != null) ? x * (i ? offs[i] : 1) : null).filter((x): x is number => !!x && x > 0);
     if (v.length) last[1] = [v.reduce((x, y) => x + y) / v.length, Date.now()];
   };
-  for (const m of ms) if (m.id > 1 && m.raw && m.ratio) { raw[m.id] = m.raw; ratio[m.id] = m.ratio; } // carry on where the last run stopped
-  await cb(); await jup();
+  for (const m of ms) if (m.id > 1 && m.raw && m.ratio) { raw[m.id] = m.raw; ratio[m.id] = m.ratio; last[m.id] = [m.raw, Date.now()]; } // carry on where the last run stopped
+  await cb(); if (ms.some((m: any) => m.id > 1 && !last[m.id])) await jup();
   while (Date.now() - t0 < 62000) {
     const now = Date.now(), sec = Math.ceil(now / 1000); // aim to write just after the whole second
     await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - 260 - now)));
-    if (JUP || n % 2 === 0) jup();
+    if (!claim && (JUP || n % 2 === 0)) jup();
     await cb(); n++;
     await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - Date.now())));
-    const ps: Record<string, number> = {}; for (const k in last) if (Date.now() - last[k][1] < 5000) ps[k] = +k > 1 && ratio[k] && last[1] ? ratio[k] * last[1][0] : last[k][0];
+    const ps: Record<string, number> = {}; for (const k in last) if (Date.now() - last[k][1] < 9000) ps[k] = +k > 1 && ratio[k] && last[1] ? ratio[k] * last[1][0] : last[k][0];
     try { if (!(await rpc("ingest", { w: me, s: sec, ps, claim }))) break; claim = false; } catch (e) { console.log(String(e)); }
     if (n === 12) rpc("regrid", {}).catch((e) => console.log(String(e)));
   }
