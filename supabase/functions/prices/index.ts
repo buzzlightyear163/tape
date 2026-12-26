@@ -16,7 +16,8 @@ async function pick(cur: any[]) {
   const a = await get("https://api.jup.ag/tokens/v2/toptrending/24h?limit=100", jh);
   const ok = a.filter((t: any) => t.launchpad && t.id !== ca && t.liquidity >= 250000 && t.mcap >= 2e6 && t.organicScore >= 40 && /^[\x21-\x7e]{2,10}$/.test(t.symbol) && !BAD.test(t.symbol) && !BAD.test(t.name) && !/stock/i.test((t.tags || []).join()) &&
     ((t.stats24h?.buyVolume || 0) + (t.stats24h?.sellVolume || 0)) > 5e5 && Math.abs(t.stats24h?.priceChange || 0) > 2 && (t.stats1h?.numTraders || 0) > 30);
-  const top = ok.slice(0, 2);
+  const act = (t: any) => (t.stats1h?.numBuys || 0) + (t.stats1h?.numSells || 0);
+  const top = ok.sort((x: any, y: any) => act(y) - act(x)).slice(0, 2); // the busiest trending coins make the liveliest tape
   if (top.length < 2) { console.log("trending: only", top.length, "of", a.length); if (hot.length === 2) return cur; }
   for (let i = 0; i < top.length; i++) {
     const t = top[i], id = i + 2, old = hot.find((m) => m.id === id);
@@ -36,17 +37,18 @@ async function run() {
   try { ms = await pick(ms); } catch (e) { console.log("pick", String(e)); }
   pot().catch((e) => console.log("pot", String(e)));
   const ids = ms.map((m: any) => m.mint).join(), last: Record<string, [number, number]> = {}; // market -> price, fetched at
+  const raw: Record<string, number> = {}, ratio: Record<string, number> = {}; // coins trade against SOL, so their dollar price follows SOL between swaps
   let claim = true, busy = false; const t0 = Date.now();
-  const jup = async () => { if (busy) return; busy = true; try { const j = await get(`https://api.jup.ag/price/v3?ids=${ids}`, jh); for (const m of ms) { const p = j[m.mint]?.usdPrice; if (p) { if (m.id > 1 || !last[1] || Date.now() - last[1][1] > 3000) last[m.id] = [p, Date.now()]; } } } catch (e) { console.log(String(e)); } finally { busy = false; } };
-  const cb = async () => { try { const j = await get("https://api.exchange.coinbase.com/products/SOL-USD/ticker"); const p = (+j.bid + +j.ask) / 2; if (p > 0) last[1] = [p, Date.now()]; } catch (e) { console.log(String(e)); } };
-  await Promise.all([jup(), cb()]); let n = 0;
+  const jup = async () => { if (busy) return; busy = true; try { const j = await get(`https://api.jup.ag/price/v3?ids=${ids}`, jh); for (const m of ms) { const p = j[m.mint]?.usdPrice; if (!p) continue; if (m.id === 1) { if (!last[1] || Date.now() - last[1][1] > 3000) last[1] = [p, Date.now()]; } else { if (raw[m.id] !== p && last[1]) { raw[m.id] = p; ratio[m.id] = p / last[1][0]; } last[m.id] = [p, Date.now()]; } } } catch (e) { console.log(String(e)); } finally { busy = false; } };
+  const cb = async () => { try { const j = await get("https://api.exchange.coinbase.com/products/SOL-USD/book?level=1"); const [b, bs] = j.bids[0].map(Number), [a, as] = j.asks[0].map(Number), p = (b * as + a * bs) / (as + bs); if (p > 0) last[1] = [p, Date.now()]; } catch (e) { console.log(String(e)); } };
+  await cb(); await jup(); let n = 0;
   while (Date.now() - t0 < 62000) {
     const now = Date.now(), sec = Math.ceil(now / 1000); // aim to write just after the whole second
     await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - 260 - now)));
     if (JUP || n % 2 === 0) jup();
     await cb(); n++;
     await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - Date.now())));
-    const ps: Record<string, number> = {}; for (const k in last) if (Date.now() - last[k][1] < 5000) ps[k] = last[k][0];
+    const ps: Record<string, number> = {}; for (const k in last) if (Date.now() - last[k][1] < 5000) ps[k] = +k > 1 && ratio[k] && last[1] ? ratio[k] * last[1][0] : last[k][0];
     try { if (!(await rpc("ingest", { w: me, s: sec, ps, claim }))) break; claim = false; } catch (e) { console.log(String(e)); }
     if (n === 12) rpc("regrid", {}).catch((e) => console.log(String(e)));
   }
