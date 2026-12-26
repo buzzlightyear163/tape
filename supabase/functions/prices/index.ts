@@ -22,7 +22,7 @@ async function pick(cur: any[]) {
   for (let i = 0; i < top.length; i++) {
     const t = top[i], id = i + 2, old = hot.find((m) => m.id === id);
     if (old?.mint !== t.id) await db(`prices?market=eq.${id}`, { method: "DELETE" });
-    await db("markets", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ id, mint: t.id, sym: t.symbol.replace(/^\$/, "").toUpperCase(), name: t.name.slice(0, 24), icon: t.icon, liq: t.liquidity, picked: today, ...(old?.mint !== t.id ? { step: 0, sig: 0 } : {}) }) });
+    await db("markets", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ id, mint: t.id, sym: t.symbol.replace(/^\$/, "").toUpperCase(), name: t.name.slice(0, 24), icon: t.icon, liq: t.liquidity, picked: today, ...(old?.mint !== t.id ? { step: 0, sig: 0, raw: null, ratio: null } : {}) }) });
   }
   return db("markets?select=*&order=id");
 }
@@ -38,10 +38,23 @@ async function run() {
   pot().catch((e) => console.log("pot", String(e)));
   const ids = ms.map((m: any) => m.mint).join(), last: Record<string, [number, number]> = {}; // market -> price, fetched at
   const raw: Record<string, number> = {}, ratio: Record<string, number> = {}; // coins trade against SOL, so their dollar price follows SOL between swaps
-  let claim = true, busy = false; const t0 = Date.now();
-  const jup = async () => { if (busy) return; busy = true; try { const j = await get(`https://api.jup.ag/price/v3?ids=${ids}`, jh); for (const m of ms) { const p = j[m.mint]?.usdPrice; if (!p) continue; if (m.id === 1) { if (!last[1] || Date.now() - last[1][1] > 3000) last[1] = [p, Date.now()]; } else { if (raw[m.id] !== p && last[1]) { raw[m.id] = p; ratio[m.id] = p / last[1][0]; } last[m.id] = [p, Date.now()]; } } } catch (e) { console.log(String(e)); } finally { busy = false; } };
-  const cb = async () => { try { const j = await get("https://api.exchange.coinbase.com/products/SOL-USD/book?level=1"); const [b, bs] = j.bids[0].map(Number), [a, as] = j.asks[0].map(Number), p = (b * as + a * bs) / (as + bs); if (p > 0) last[1] = [p, Date.now()]; } catch (e) { console.log(String(e)); } };
-  await cb(); await jup(); let n = 0;
+  let n = 0, claim = true, busy = false; const t0 = Date.now();
+  const jup = async () => { if (busy) return; busy = true; try { const j = await get(`https://api.jup.ag/price/v3?ids=${ids}`, jh); for (const m of ms) { const p = j[m.mint]?.usdPrice; if (!p) continue; if (m.id === 1) { if (!last[1] || Date.now() - last[1][1] > 3000) last[1] = [p, Date.now()]; } else { if (raw[m.id] !== p && last[1]) { raw[m.id] = p; ratio[m.id] = p / last[1][0]; if (!claim) db(`markets?id=eq.${m.id}`, { method: "PATCH", body: JSON.stringify({ raw: p, ratio: ratio[m.id] }) }).catch(() => {}); } last[m.id] = [p, Date.now()]; } } } catch (e) { console.log(String(e)); } finally { busy = false; } };
+  // SOL is the size-weighted mid price averaged over three exchanges. Slow offsets keep USDT books in line with dollars.
+  const mid = (b: any, a: any) => { const [bp, bs, ap, as] = [+b[0], +b[1], +a[0], +a[1]]; return (bp * as + ap * bs) / (as + bs); };
+  const src: [string, (j: any) => number][] = [
+    ["https://api.exchange.coinbase.com/products/SOL-USD/book?level=1", (j) => mid(j.bids[0], j.asks[0])],
+    ["https://data-api.binance.vision/api/v3/ticker/bookTicker?symbol=SOLUSDT", (j) => mid([j.bidPrice, j.bidQty], [j.askPrice, j.askQty])],
+    ["https://www.okx.com/api/v5/market/ticker?instId=SOL-USDT", (j) => mid([j.data[0].bidPx, j.data[0].bidSz], [j.data[0].askPx, j.data[0].askSz])]];
+  const offs: number[] = [0], miss = [0, 0, 0];
+  const cb = async () => {
+    const r = await Promise.all(src.map(([u, f], i) => miss[i] > 5 && n % 20 ? null : Promise.race([get(u).then(f), new Promise<null>((z) => setTimeout(() => z(null), 700))]).then((v) => { miss[i] = v ? 0 : miss[i] + 1; return v; }).catch((e) => { if (miss[i]++ === 0) console.log(String(e)); return null; })));
+    const base = r[0]; if (base) for (let i = 1; i < 3; i++) if (r[i]) offs[i] = offs[i] == null ? base / r[i]! : offs[i] + (base / r[i]! - offs[i]) * .01;
+    const v = r.map((x, i) => x && (i === 0 || offs[i] != null) ? x * (i ? offs[i] : 1) : null).filter((x): x is number => !!x && x > 0);
+    if (v.length) last[1] = [v.reduce((x, y) => x + y) / v.length, Date.now()];
+  };
+  for (const m of ms) if (m.id > 1 && m.raw && m.ratio) { raw[m.id] = m.raw; ratio[m.id] = m.ratio; } // carry on where the last run stopped
+  await cb(); await jup();
   while (Date.now() - t0 < 62000) {
     const now = Date.now(), sec = Math.ceil(now / 1000); // aim to write just after the whole second
     await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - 260 - now)));
