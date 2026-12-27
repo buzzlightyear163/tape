@@ -12,17 +12,22 @@ const BAD = /usd|eur|btc|eth|sol$|^sol|jup|jlp|^tapp$|nig|fag|hitler|nazi|rape|j
 async function pick(cur: any[]) {
   const today = new Date().toISOString().slice(0, 10), hot = cur.filter((m) => m.id > 1);
   if (hot.length === 2 && hot.every((m) => m.picked === today)) return cur;
+  // look for new coins at most every ten minutes, so the free price quota is left for prices
+  const at = (await db("config?k=eq.pick_at&select=v"))[0]?.v; if (at && Date.now() - +at < 600000) return cur;
+  await db("config", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ k: "pick_at", v: String(Date.now()) }) });
   const ca = (await db("config?k=eq.ca&select=v"))[0]?.v;
   const a = await get("https://api.jup.ag/tokens/v2/toptrending/24h?limit=100", jh);
-  const ok = a.filter((t: any) => t.launchpad && t.id !== ca && t.liquidity >= 250000 && t.mcap >= 2e6 && t.organicScore >= 40 && /^[\x21-\x7e]{2,10}$/.test(t.symbol) && !BAD.test(t.symbol) && !BAD.test(t.name) && !/stock/i.test((t.tags || []).join()) &&
-    ((t.stats24h?.buyVolume || 0) + (t.stats24h?.sellVolume || 0)) > 5e5 && Math.abs(t.stats24h?.priceChange || 0) > 2 && (t.stats1h?.numTraders || 0) > 30);
+  const want = (liq: number, org: number, vol: number, ch: number, tr: number) => a.filter((t: any) => t.launchpad && t.id !== ca && t.liquidity >= liq && t.mcap >= 2e6 && t.organicScore >= org && /^[\x21-\x7e]{2,10}$/.test(t.symbol) && !BAD.test(t.symbol) && !BAD.test(t.name) && !/stock/i.test((t.tags || []).join()) &&
+    ((t.stats24h?.buyVolume || 0) + (t.stats24h?.sellVolume || 0)) > vol && Math.abs(t.stats24h?.priceChange || 0) > ch && (t.stats1h?.numTraders || 0) > tr);
   const act = (t: any) => (t.stats1h?.numBuys || 0) + (t.stats1h?.numSells || 0);
-  const top = ok.sort((x: any, y: any) => act(y) - act(x)).slice(0, 2); // the busiest trending coins make the liveliest tape
-  if (top.length < 2) { console.log("trending: only", top.length, "of", a.length); if (hot.length === 2) return cur; }
-  for (let i = 0; i < top.length; i++) {
-    const t = top[i], id = i + 2, old = hot.find((m) => m.id === id);
-    if (old?.mint !== t.id) await db(`prices?market=eq.${id}`, { method: "DELETE" });
-    await db("markets", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ id, mint: t.id, sym: t.symbol.replace(/^\$/, "").toUpperCase(), name: t.name.slice(0, 24), icon: t.icon, liq: t.liquidity, picked: today, ...(old?.mint !== t.id ? { step: 0, sig: 0, raw: null, ratio: null } : {}) }) });
+  const by = (l: any[]) => l.sort((x, y) => act(y) - act(x)); // the busiest coins make the liveliest tape
+  const top: any[] = []; for (const t of [...by(want(250000, 40, 5e5, 2, 30)), ...by(want(200000, 25, 1.5e5, 1, 8))]) if (top.length < 2 && !top.some((q) => q.id === t.id)) top.push(t);
+  console.log("trending:", top.map((t) => t.symbol).join() || "none", "of", a.length);
+  const fresh = top.filter((t) => !hot.some((m) => m.mint === t.id));
+  for (const id of [2, 3]) { // a coin that is still trending keeps its place, and an old one stays until there is something better
+    const old = hot.find((m) => m.id === id), t = top.find((q) => q.id === old?.mint) || fresh.shift(); if (!t) continue; const swap = old?.mint !== t.id;
+    if (swap) await db(`prices?market=eq.${id}`, { method: "DELETE" });
+    await db("markets", { method: "POST", headers: { prefer: "resolution=merge-duplicates" }, body: JSON.stringify({ id, mint: t.id, sym: t.symbol.replace(/^\$/, "").toUpperCase(), name: t.name.slice(0, 24), icon: t.icon, liq: t.liquidity, picked: today, ...(swap ? { step: 0, sig: 0, raw: null, ratio: null } : {}) }) });
   }
   return db("markets?select=*&order=id");
 }
@@ -58,7 +63,7 @@ async function run() {
   while (Date.now() - t0 < 62000) {
     const now = Date.now(), sec = Math.ceil(now / 1000); // aim to write just after the whole second
     await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - 260 - now)));
-    if (!claim && (JUP || n % 2 === 0)) jup();
+    if (!claim && (JUP || n % 3 === 0)) jup();
     await cb(); n++;
     await new Promise((r) => setTimeout(r, Math.max(0, sec * 1000 - Date.now())));
     const ps: Record<string, number> = {}; for (const k in last) if (Date.now() - last[k][1] < 9000) ps[k] = +k > 1 && ratio[k] && last[1] ? ratio[k] * last[1][0] : last[k][0];
